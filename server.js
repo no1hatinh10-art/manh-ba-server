@@ -1,7 +1,8 @@
 const express = require('express');
 const http = require('http');
 const WebSocket = require('ws');
-const { WebcastPushConnection } = require('tiktok-live-connector');
+const { TikTokLiveConnection } = require('tiktok-live-connector');
+
 
 const app = express();
 const server = http.createServer(app);
@@ -25,7 +26,7 @@ wss.on('connection', (ws) => {
                     tiktokConnection.disconnect();
                 }
 
-                tiktokConnection = new WebcastPushConnection(cleanUsername, {
+                tiktokConnection = newTikTokLiveConnection(cleanUsername, {
                     processInitialData: true,
                     enableExtendedGiftInfo: true
                 });
