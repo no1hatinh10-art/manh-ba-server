@@ -1,125 +1,81 @@
 const express = require('express');
 const http = require('http');
 const WebSocket = require('ws');
-const { TikTokLiveConnection } = require('tiktok-live-connector');
 
 const app = express();
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
 
 app.get('/', (req, res) => {
-  res.send('Server Cau Nai Ha Live dang hoat dong!');
+  res.send('Server Cau Nai Ha (TikFinity Webhook) dang hoat dong!');
 });
 
-function extractUserInfo(data) {
-  const u = (data && data.user) ? data.user : (data || {});
-  const avatar =
-    u.profilePictureUrl ||
-    (u.avatarThumb && Array.isArray(u.avatarThumb.urlList) ? u.avatarThumb.urlList[0] : '') ||
-    data.profilePictureUrl ||
-    '';
-  return {
-    userId: u.userId || u.uniqueId || data.uniqueId || '',
-    name: u.nickname || u.uniqueId || data.nickname || data.uniqueId || 'Khán giả',
-    avatar
-  };
+function broadcast(payload) {
+  const msg = JSON.stringify(payload);
+  wss.clients.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(msg);
+    }
+  });
 }
 
-wss.on('connection', (ws) => {
-  let tiktokConnection = null;
+// Nhan su kien tu dong tu TikFinity Webhook
+app.all('/webhook', (req, res) => {
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const query = req.query || {};
+    const d = (body.data && typeof body.data === 'object') ? body.data : body;
 
-  const safeSend = (obj) => {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(obj));
+    const rawEvent = String(body.event || d.event || query.event || '').toLowerCase();
+    const userId = String(d.userId || d.uniqueId || query.userId || query.uniqueId || Date.now());
+    const name = d.nickname || d.uniqueId || query.nickname || query.uniqueId || 'Khán giả';
+    const avatar = d.profilePictureUrl || d.avatar || query.profilePictureUrl || query.avatar || '';
+    const comment = d.comment || query.comment || '';
+    const giftName = d.giftName || query.giftName || '';
+    const diamondCount = Number(d.diamondCount || query.diamondCount || 1);
+    const repeatCount = Number(d.repeatCount || query.repeatCount || 1);
+
+    let type = 'member';
+    if (rawEvent.includes('chat') || rawEvent.includes('comment') || comment) {
+      type = 'chat';
+    } else if (rawEvent.includes('gift') || giftName) {
+      type = 'gift';
     }
-  };
 
+    if (type === 'chat') {
+      broadcast({ type: 'chat', userId, name, avatar, comment });
+    } else if (type === 'gift') {
+      broadcast({ type: 'gift', userId, name, avatar, giftName: giftName || 'Quà tặng', diamondCount, repeatCount });
+    } else {
+      broadcast({ type: 'member', userId, name, avatar });
+    }
+
+    console.log(`[TikFinity -> Game] ${type}: ${name}`);
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error('Loi Webhook:', err);
+    res.status(200).json({ ok: false });
+  }
+});
+
+// Ket noi voi giao dien game Cau Nai Ha
+wss.on('connection', (ws) => {
   ws.on('message', (message) => {
     try {
       const cmd = JSON.parse(message);
-      if (cmd.action === 'connect' && cmd.username) {
-        const cleanUsername = String(cmd.username).replace('@', '').trim();
-        console.log('Dang ket noi phong Live:', cleanUsername);
-
-        if (tiktokConnection) {
-          try { tiktokConnection.disconnect(); } catch (e) {}
-        }
-
-        const options = {
-          processInitialData: true,
-          enableExtendedGiftInfo: true
-        };
-        if (process.env.SIGN_API_KEY) {
-          options.signApiKey = process.env.SIGN_API_KEY.trim();
-        }
-
-        tiktokConnection = new TikTokLiveConnection(cleanUsername, options);
-
-        tiktokConnection.on('error', (err) => {
-          console.error('Loi TikTok Live:', err && err.message ? err.message : err);
-        });
-
-        tiktokConnection.connect().then((state) => {
-          console.log('Da vao phong Live:', cleanUsername, state.roomId);
-          safeSend({
-            type: 'status',
-            connected: true,
-            roomId: state.roomId,
-            username: cleanUsername
-          });
-        }).catch((err) => {
-          const msg = (err && err.message) ? err.message : String(err || 'Khong tim thay phong Live');
-          console.error('Ket noi that bai:', msg);
-          safeSend({
-            type: 'status',
-            connected: false,
-            error: msg
-          });
-        });
-
-        // 1. Nguoi xem vao phong
-        tiktokConnection.on('member', (data) => {
-          const info = extractUserInfo(data);
-          safeSend({ type: 'member', ...info });
-        });
-
-        // 2. Binh luan (vd: "Xa sui")
-        tiktokConnection.on('chat', (data) => {
-          const info = extractUserInfo(data);
-          safeSend({
-            type: 'chat',
-            ...info,
-            comment: data.comment || ''
-          });
-        });
-
-        // 3. Tang qua
-        tiktokConnection.on('gift', (data) => {
-          if (data.giftType === 1 && !data.repeatEnd) return;
-          const info = extractUserInfo(data);
-          const giftObj = data.gift || {};
-          safeSend({
-            type: 'gift',
-            ...info,
-            giftName: data.giftName || giftObj.name || 'Qua tang',
-            diamondCount: data.diamondCount || giftObj.diamond_count || 1,
-            repeatCount: data.repeatCount || 1
-          });
-        });
-
-        tiktokConnection.on('streamEnd', () => {
-          safeSend({ type: 'status', connected: false, error: 'Phien Live da ket thuc.' });
-        });
+      if (cmd.action === 'connect') {
+        const cleanUsername = String(cmd.username || 'ycho55').replace('@', '').trim();
+        ws.send(JSON.stringify({
+          type: 'status',
+          connected: true,
+          roomId: 'tikfinity-auto',
+          username: cleanUsername
+        }));
       }
-    } catch (e) {
-      console.error('Loi xu ly goi tin:', e);
-    }
-  });
-
-  ws.on('close', () => {
-    if (tiktokConnection) {
-      try { tiktokConnection.disconnect(); } catch (e) {}
-    }
+    } catch (e) {}
   });
 });
 
